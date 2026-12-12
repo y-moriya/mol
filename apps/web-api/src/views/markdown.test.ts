@@ -67,11 +67,19 @@ describe("renderMarkdownToHtml", () => {
     expect(html).toContain("<table");
     expect(html).toContain("<thead");
     expect(html).toContain("<tbody");
-    expect(html).toContain('<th class="px-4 py-3 font-semibold text-slate-200 text-left">Header 1</th>');
-    expect(html).toContain('<th class="px-4 py-3 font-semibold text-slate-200 text-center">Header 2</th>');
-    expect(html).toContain('<th class="px-4 py-3 font-semibold text-slate-200 text-right">Header 3</th>');
+    expect(html).toContain(
+      '<th class="px-4 py-3 font-semibold text-slate-200 text-left">Header 1</th>',
+    );
+    expect(html).toContain(
+      '<th class="px-4 py-3 font-semibold text-slate-200 text-center">Header 2</th>',
+    );
+    expect(html).toContain(
+      '<th class="px-4 py-3 font-semibold text-slate-200 text-right">Header 3</th>',
+    );
     expect(html).toContain('<strong class="font-bold text-white">Left</strong>');
-    expect(html).toContain('<code class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60 text-emerald-300 font-mono text-xs">Center</code>');
+    expect(html).toContain(
+      '<code class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60 text-emerald-300 font-mono text-xs">Center</code>',
+    );
     expect(html).toContain('href="https://example.com"');
   });
 

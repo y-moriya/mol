@@ -194,11 +194,7 @@ export function renderMarkdownToHtml(markdown: string): string {
       if (nextLine.includes("|") || /^:?-{1,}:?/.test(nextLine)) {
         const headerCells = splitTableRow(rawLine);
         const delimiterCells = splitTableRow(nextLine);
-        if (
-          headerCells.length > 0 &&
-          delimiterCells.length > 0 &&
-          isDelimiterRow(delimiterCells)
-        ) {
+        if (headerCells.length > 0 && delimiterCells.length > 0 && isDelimiterRow(delimiterCells)) {
           closeList();
           const alignments = parseAlignments(delimiterCells);
           const bodyRows: string[][] = [];

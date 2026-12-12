@@ -1,3 +1,16 @@
+export {
+  buildZipArchiveBuffer,
+  computeCrc32,
+  packageSkillToZip,
+  parseSimpleYamlFrontmatter,
+  skillFrontmatterSchema,
+  validateSkillDirectory,
+  type AgensiCheckId,
+  type AgensiScanCheckResult,
+  type SkillFrontmatter,
+  type SkillPackageFile,
+  type SkillValidationResult,
+} from "./skill-package";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {

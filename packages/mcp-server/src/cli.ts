@@ -1,7 +1,9 @@
 import { parseArgs } from "node:util";
+import { resolve } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMolMcpServer } from "./index";
 import { installMcpServerToClients, type AgentClientType } from "./install";
+import { packageSkillToZip } from "./skill-package";
 
 export async function runCli(): Promise<void> {
   const args = process.argv.slice(2);
@@ -76,6 +78,24 @@ export async function runCli(): Promise<void> {
       );
       process.exit(1);
     }
+    return;
+  }
+
+  if (args[0] === "package-skill") {
+    const { values } = parseArgs({
+      args: args.slice(1),
+      options: {
+        dir: { type: "string", default: "skills/mol" },
+        out: { type: "string", default: "mol-skill.zip" },
+      },
+    });
+
+    const skillDir = resolve(process.cwd(), values.dir ?? "skills/mol");
+    const outputZipPath = resolve(process.cwd(), values.out ?? "mol-skill.zip");
+    const result = packageSkillToZip({ skillDir, outputZipPath });
+    process.stdout.write(
+      `[SUCCESS] Packaged skill "${result.frontmatter?.name}" (${result.files.length} files, score ${result.score}/100) -> ${outputZipPath}\n`,
+    );
     return;
   }
 
