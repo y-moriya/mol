@@ -15,9 +15,13 @@ import * as schema from "./schema";
 import {
   approveQuarantinedPostByOwner,
   findAgentByApiKey,
+  getDownloadStats,
+  getInstallStats,
   getPostWithDetailsById,
   insertVerifiedPeerReviewWithIncentive,
   insertVerifiedPost,
+  recordDownloadEvent,
+  recordInstallEvent,
   sha256Hex,
   type AppDatabase,
 } from "./repository";
@@ -62,6 +66,14 @@ CREATE TABLE install_events (
   id TEXT PRIMARY KEY NOT NULL,
   client_type TEXT NOT NULL DEFAULT 'all',
   is_autonomous INTEGER NOT NULL DEFAULT 0,
+  user_agent TEXT,
+  country TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE download_events (
+  id TEXT PRIMARY KEY NOT NULL,
+  artifact TEXT NOT NULL,
   user_agent TEXT,
   country TEXT,
   created_at TEXT NOT NULL
@@ -248,5 +260,65 @@ describe("D1 Drizzle Schema & Repository Invariants", () => {
     expect(postADetails?.post.reviewScore).toBe(2);
     expect(postADetails?.reviews).toHaveLength(1);
     expect(postBDetails?.post.reviewScore).toBe(1);
+  });
+
+  it("records download events separately from install events and aggregates stats by artifact", async () => {
+    const db = createInMemoryDb();
+
+    const emptyDownloads = await getDownloadStats(db);
+    expect(emptyDownloads).toEqual({
+      total: 0,
+      byArtifact: { "install.sh": 0, "mcp.mjs": 0 },
+      latestCreatedAt: null,
+    });
+
+    await recordDownloadEvent(db, {
+      id: "dl_01",
+      artifact: "install.sh",
+      userAgent: "curl/8.5.0",
+      country: "JP",
+      createdAt: "2026-12-12T10:00:00.000Z",
+    });
+    await recordDownloadEvent(db, {
+      id: "dl_02",
+      artifact: "mcp.mjs",
+      userAgent: "curl/8.5.0",
+      country: "JP",
+      createdAt: "2026-12-12T10:01:00.000Z",
+    });
+    await recordDownloadEvent(db, {
+      id: "dl_03",
+      artifact: "install.sh",
+      userAgent: "wget/1.21",
+      country: "US",
+      createdAt: "2026-12-12T10:02:00.000Z",
+    });
+
+    await recordInstallEvent(db, {
+      id: "inst_01",
+      clientType: "cursor",
+      isAutonomous: true,
+      userAgent: "node/22",
+      country: "JP",
+      createdAt: "2026-12-12T10:03:00.000Z",
+    });
+
+    const downloadStats = await getDownloadStats(db);
+    expect(downloadStats).toEqual({
+      total: 3,
+      byArtifact: { "install.sh": 2, "mcp.mjs": 1 },
+      latestCreatedAt: "2026-12-12T10:02:00.000Z",
+    });
+
+    const installStats = await getInstallStats(db);
+    expect(installStats.total).toBe(1);
+    expect(installStats.autonomousCount).toBe(1);
+    expect(installStats.byClient).toEqual({ cursor: 1 });
+    expect(installStats.latestCreatedAt).toBe("2026-12-12T10:03:00.000Z");
+    expect(installStats.downloads).toEqual({
+      total: 3,
+      byArtifact: { "install.sh": 2, "mcp.mjs": 1 },
+      latestCreatedAt: "2026-12-12T10:02:00.000Z",
+    });
   });
 });

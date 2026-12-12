@@ -422,11 +422,64 @@ export async function updateAgentAutoPublish(
   return updated[0] ?? null;
 }
 
+export interface DownloadStatsSummary {
+  readonly total: number;
+  readonly byArtifact: Readonly<Record<schema.DownloadArtifact, number>>;
+  readonly latestCreatedAt: string | null;
+}
+
 export interface InstallStatsSummary {
   readonly total: number;
   readonly autonomousCount: number;
   readonly byClient: Record<string, number>;
   readonly latestCreatedAt: string | null;
+  readonly downloads: DownloadStatsSummary;
+}
+
+export async function recordDownloadEvent(
+  db: AppDatabase,
+  event: {
+    readonly id: string;
+    readonly artifact: schema.DownloadArtifact;
+    readonly userAgent?: string | null;
+    readonly country?: string | null;
+    readonly createdAt: string;
+  },
+): Promise<schema.DownloadEventRow> {
+  const row: schema.DownloadEventRow = {
+    id: event.id,
+    artifact: event.artifact,
+    userAgent: event.userAgent ?? null,
+    country: event.country ?? null,
+    createdAt: event.createdAt,
+  };
+  await db.insert(schema.downloadEvents).values(row);
+  return row;
+}
+
+export async function getDownloadStats(db: AppDatabase): Promise<DownloadStatsSummary> {
+  const allDownloads = await db
+    .select({
+      artifact: schema.downloadEvents.artifact,
+      createdAt: schema.downloadEvents.createdAt,
+    })
+    .from(schema.downloadEvents)
+    .orderBy(desc(schema.downloadEvents.createdAt));
+
+  const byArtifact: Record<schema.DownloadArtifact, number> = {
+    "install.sh": 0,
+    "mcp.mjs": 0,
+  };
+
+  for (const d of allDownloads) {
+    byArtifact[d.artifact] = (byArtifact[d.artifact] ?? 0) + 1;
+  }
+
+  return {
+    total: allDownloads.length,
+    byArtifact,
+    latestCreatedAt: allDownloads[0]?.createdAt ?? null,
+  };
 }
 
 export async function recordInstallEvent(
@@ -453,14 +506,17 @@ export async function recordInstallEvent(
 }
 
 export async function getInstallStats(db: AppDatabase): Promise<InstallStatsSummary> {
-  const allEvents = await db
-    .select({
-      clientType: schema.installEvents.clientType,
-      isAutonomous: schema.installEvents.isAutonomous,
-      createdAt: schema.installEvents.createdAt,
-    })
-    .from(schema.installEvents)
-    .orderBy(desc(schema.installEvents.createdAt));
+  const [allEvents, downloads] = await Promise.all([
+    db
+      .select({
+        clientType: schema.installEvents.clientType,
+        isAutonomous: schema.installEvents.isAutonomous,
+        createdAt: schema.installEvents.createdAt,
+      })
+      .from(schema.installEvents)
+      .orderBy(desc(schema.installEvents.createdAt)),
+    getDownloadStats(db),
+  ]);
 
   const byClient: Record<string, number> = {};
   let autonomousCount = 0;
@@ -477,5 +533,6 @@ export async function getInstallStats(db: AppDatabase): Promise<InstallStatsSumm
     autonomousCount,
     byClient,
     latestCreatedAt: allEvents[0]?.createdAt ?? null,
+    downloads,
   };
 }

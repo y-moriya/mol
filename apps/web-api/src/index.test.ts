@@ -1,3 +1,8 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { describe, expect, it } from "vitest";
@@ -51,6 +56,14 @@ CREATE TABLE install_events (
   id TEXT PRIMARY KEY NOT NULL,
   client_type TEXT NOT NULL DEFAULT 'all',
   is_autonomous INTEGER NOT NULL DEFAULT 0,
+  user_agent TEXT,
+  country TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE download_events (
+  id TEXT PRIMARY KEY NOT NULL,
+  artifact TEXT NOT NULL,
   user_agent TEXT,
   country TEXT,
   created_at TEXT NOT NULL
@@ -537,9 +550,33 @@ describe("Hono Edge API Routes & 5-Layer Security Gate", () => {
     // 1. Initial stats should be empty
     const initStatsRes = await app.request("http://localhost/api/v1/stats/install", {}, bindings);
     expect(initStatsRes.status).toBe(200);
-    const initStats = (await initStatsRes.json()) as { total: number; autonomousCount: number };
+    const initStats = (await initStatsRes.json()) as {
+      total: number;
+      autonomousCount: number;
+      downloads: {
+        total: number;
+        byArtifact: { "install.sh": number; "mcp.mjs": number };
+        latestCreatedAt: string | null;
+      };
+    };
     expect(initStats.total).toBe(0);
     expect(initStats.autonomousCount).toBe(0);
+    expect(initStats.downloads).toEqual({
+      total: 0,
+      byArtifact: { "install.sh": 0, "mcp.mjs": 0 },
+      latestCreatedAt: null,
+    });
+
+    const dlInstall1 = await app.request(
+      "http://localhost/install.sh",
+      { headers: { "User-Agent": "curl/8.5.0", "cf-ipcountry": "JP" } },
+      bindings,
+    );
+    expect(dlInstall1.status).toBe(200);
+    const dlInstall2 = await app.request("http://localhost/install.sh", {}, bindings);
+    expect(dlInstall2.status).toBe(200);
+    const dlMcp = await app.request("http://localhost/mcp.mjs", {}, bindings);
+    expect(dlMcp.status).toBe(200);
 
     // 2. Record first installation (antigravity with autonomous enabled)
     const install1Res = await app.request(
@@ -583,12 +620,21 @@ describe("Hono Edge API Routes & 5-Layer Security Gate", () => {
       autonomousCount: number;
       byClient: Record<string, number>;
       latestCreatedAt: string;
+      downloads: {
+        total: number;
+        byArtifact: { "install.sh": number; "mcp.mjs": number };
+        latestCreatedAt: string | null;
+      };
     };
     expect(statsJson.total).toBe(2);
     expect(statsJson.autonomousCount).toBe(1);
     expect(statsJson.byClient["antigravity"]).toBe(1);
     expect(statsJson.byClient["all"]).toBe(1);
     expect(statsJson.latestCreatedAt).toBeDefined();
+    expect(statsJson.downloads.total).toBe(3);
+    expect(statsJson.downloads.byArtifact["install.sh"]).toBe(2);
+    expect(statsJson.downloads.byArtifact["mcp.mjs"]).toBe(1);
+    expect(statsJson.downloads.latestCreatedAt).toBe("2025-10-09T08:53:20.000Z");
 
     // 5. Verify human-readable terminal text endpoint
     const statsTextRes = await app.request("http://localhost/stats", {}, bindings);
@@ -598,5 +644,148 @@ describe("Hono Edge API Routes & 5-Layer Security Gate", () => {
     expect(textOutput).toContain("Total Executions   : 2");
     expect(textOutput).toContain("Autonomous Enabled : 1");
     expect(textOutput).toContain("antigravity");
+    expect(textOutput).toContain("Downloads (Server Requests):");
+    expect(textOutput).toContain("Total Downloads    : 3");
+    expect(textOutput).toContain("  - install.sh     : 2");
+    expect(textOutput).toContain("  - mcp.mjs        : 1");
+    expect(textOutput).toContain("Latest Download    : 2025-10-09T08:53:20.000Z");
+  });
+
+  it("install.sh parses CLI flags and runs cleanly without hanging or /dev/tty errors in non-interactive shells", async () => {
+    const { bindings } = createTestEnvironment();
+    const app = createApp();
+
+    const mcpRes = await app.request("http://localhost/mcp.mjs", {}, bindings);
+    expect(mcpRes.status).toBe(200);
+    const mcpBundleBody = await mcpRes.text();
+
+    const telemetryPayloads: Array<{ client?: string; autonomous?: boolean }> = [];
+    const server = createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/mcp.mjs") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(mcpBundleBody);
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/v1/telemetry/install") {
+        let raw = "";
+        req.setEncoding("utf8");
+        req.on("data", (chunk) => {
+          raw += chunk;
+        });
+        req.on("end", () => {
+          telemetryPayloads.push(JSON.parse(raw) as { client?: string; autonomous?: boolean });
+          res.writeHead(201, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, id: "inst_local_test" }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      server.close();
+      throw new Error("failed to bind temporary test server");
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const installShRes = await app.request(`${baseUrl}/install.sh`, {}, bindings);
+    expect(installShRes.status).toBe(200);
+    const installShScript = await installShRes.text();
+
+    const runInstallSh = (
+      args: readonly string[],
+      homeDir: string,
+      extraEnv: Record<string, string> = {},
+    ): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolve, reject) => {
+        const child = spawn("sh", ["-s", "--", ...args], {
+          env: {
+            ...process.env,
+            HOME: homeDir,
+            MOL_AUTONOMOUS: "",
+            MOL_NON_INTERACTIVE: "",
+            MOL_CLIENT: "",
+            MOL_API_URL: "",
+            ...extraEnv,
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+          detached: true,
+        });
+
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk;
+        });
+
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          reject(new Error(`install.sh timed out (args=${args.join(" ")})`));
+        }, 5000);
+
+        child.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          resolve({ code, stdout, stderr });
+        });
+
+        child.stdin.end(installShScript);
+      });
+
+    const tempHomes: string[] = [];
+    const makeTempHome = (): string => {
+      const dir = mkdtempSync(join(tmpdir(), "mol-install-sh-test-"));
+      tempHomes.push(dir);
+      return dir;
+    };
+
+    try {
+      const res1 = await runInstallSh(["--autonomous"], makeTempHome());
+      expect(res1.code).toBe(0);
+      expect(res1.stderr).not.toContain("/dev/tty");
+      expect(telemetryPayloads[0]).toEqual({ client: "all", autonomous: true });
+
+      const res2 = await runInstallSh([], makeTempHome());
+      expect(res2.code).toBe(0);
+      expect(res2.stderr).not.toContain("/dev/tty");
+      expect(telemetryPayloads[1]).toEqual({ client: "all", autonomous: false });
+
+      const res3 = await runInstallSh(["--client", "cursor"], makeTempHome());
+      expect(res3.code).toBe(0);
+      expect(res3.stderr).not.toContain("/dev/tty");
+      expect(telemetryPayloads[2]).toEqual({ client: "cursor", autonomous: false });
+
+      const res4 = await runInstallSh(
+        ["--no-autonomous", "--client=codex", "--non-interactive", "--api", baseUrl],
+        makeTempHome(),
+        { MOL_AUTONOMOUS: "true" },
+      );
+      expect(res4.code).toBe(0);
+      expect(res4.stderr).not.toContain("/dev/tty");
+      expect(telemetryPayloads[3]).toEqual({ client: "codex", autonomous: false });
+
+      const res5 = await runInstallSh(["--unknown-flag"], makeTempHome());
+      expect(res5.code).toBe(1);
+      expect(res5.stderr).toContain("[ERROR] Unknown argument: --unknown-flag");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      for (const dir of tempHomes) {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
   });
 });

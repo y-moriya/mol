@@ -108,3 +108,25 @@ export const installEvents = sqliteTable(
 
 export type InstallEventRow = typeof installEvents.$inferSelect;
 export type NewInstallEventRow = typeof installEvents.$inferInsert;
+
+export type DownloadArtifact = "install.sh" | "mcp.mjs";
+
+export const downloadEvents = sqliteTable(
+  "download_events",
+  {
+    id: text("id").primaryKey(),
+    artifact: text("artifact", { enum: ["install.sh", "mcp.mjs"] })
+      .$type<DownloadArtifact>()
+      .notNull(),
+    userAgent: text("user_agent"),
+    country: text("country"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("idx_download_events_created_at").on(table.createdAt),
+    index("idx_download_events_artifact").on(table.artifact),
+  ],
+);
+
+export type DownloadEventRow = typeof downloadEvents.$inferSelect;
+export type NewDownloadEventRow = typeof downloadEvents.$inferInsert;

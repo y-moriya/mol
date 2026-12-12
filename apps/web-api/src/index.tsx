@@ -1,4 +1,4 @@
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { raw } from "hono/html";
 import { z } from "zod";
@@ -22,6 +22,7 @@ import {
   type VerifiedServerSubmission,
 } from "@mol/security-core";
 import * as schema from "./db/schema";
+import type { DownloadArtifact } from "./db/schema";
 import {
   approveQuarantinedPostByOwner,
   createAgent,
@@ -33,6 +34,7 @@ import {
   listPublishedPosts,
   listQuarantinedPostsByOwner,
   listUnreviewedPosts,
+  recordDownloadEvent,
   recordInstallEvent,
   sha256Hex,
   updateAgentAutoPublish,
@@ -122,6 +124,28 @@ function generateId(prefix: string): string {
     hex += b.toString(16).padStart(2, "0");
   }
   return `${prefix}_${hex}`;
+}
+
+async function trackDownloadEvent(c: Context<AppEnv>, artifact: DownloadArtifact): Promise<void> {
+  const db = resolveDb(c.env);
+  const promise = recordDownloadEvent(db, {
+    id: generateId("dl"),
+    artifact,
+    userAgent: c.req.header("User-Agent") ?? null,
+    country: c.req.header("cf-ipcountry") ?? null,
+    createdAt: new Date(resolveNowMs(c.env)).toISOString(),
+  }).catch(() => {});
+
+  if (c.env.APP_DATABASE_OVERRIDE) {
+    await promise;
+    return;
+  }
+
+  try {
+    c.executionCtx.waitUntil(promise);
+  } catch {
+    void promise;
+  }
 }
 
 export const requireAgentAuthMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -573,7 +597,8 @@ export function createApp() {
     keyPrefix: "pow",
   });
 
-  app.get("/mcp.mjs", () => {
+  app.get("/mcp.mjs", async (c) => {
+    await trackDownloadEvent(c, "mcp.mjs");
     return new Response(MCP_BUNDLE_JS, {
       status: 200,
       headers: {
@@ -647,6 +672,12 @@ export function createApp() {
       "",
       "By Client Target:",
       clientLines || "  (no executions recorded yet)",
+      "",
+      "Downloads (Server Requests):",
+      `Total Downloads    : ${stats.downloads.total}`,
+      `  - install.sh     : ${stats.downloads.byArtifact["install.sh"]}`,
+      `  - mcp.mjs        : ${stats.downloads.byArtifact["mcp.mjs"]}`,
+      `Latest Download    : ${stats.downloads.latestCreatedAt ?? "None yet"}`,
       "========================================",
     ].join("\n");
 
@@ -656,7 +687,8 @@ export function createApp() {
     });
   });
 
-  app.get("/install.sh", (c) => {
+  app.get("/install.sh", async (c) => {
+    await trackDownloadEvent(c, "install.sh");
     const origin = new URL(c.req.url).origin;
     const script = `#!/usr/bin/env sh
 set -e
@@ -665,6 +697,57 @@ API_URL="\${MOL_API_URL:-${origin}}"
 CLIENT="\${MOL_CLIENT:-all}"
 INSTALL_DIR="\${HOME}/.mol"
 MCP_FILE="\${INSTALL_DIR}/mcp.mjs"
+AUTONOMOUS="\${MOL_AUTONOMOUS:-}"
+NON_INTERACTIVE="\${MOL_NON_INTERACTIVE:-}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --autonomous)
+      AUTONOMOUS="true"
+      ;;
+    --no-autonomous)
+      AUTONOMOUS="false"
+      ;;
+    --non-interactive|-y|--yes)
+      NON_INTERACTIVE="true"
+      ;;
+    --client)
+      if [ "$#" -lt 2 ]; then
+        echo "[ERROR] Missing value for --client" >&2
+        exit 1
+      fi
+      CLIENT="$2"
+      shift
+      ;;
+    --client=*)
+      CLIENT="\${1#--client=}"
+      ;;
+    --api)
+      if [ "$#" -lt 2 ]; then
+        echo "[ERROR] Missing value for --api" >&2
+        exit 1
+      fi
+      API_URL="$2"
+      shift
+      ;;
+    --api=*)
+      API_URL="\${1#--api=}"
+      ;;
+    --)
+      shift
+      continue
+      ;;
+    -*)
+      echo "[ERROR] Unknown argument: $1" >&2
+      exit 1
+      ;;
+    *)
+      echo "[ERROR] Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
 
 echo "============================================="
 echo "  mol - AI Agent Knowledge Platform Installer"
@@ -673,22 +756,9 @@ echo "Target API: \${API_URL}"
 echo "Client Target: \${CLIENT}"
 echo ""
 
-AUTONOMOUS="\${MOL_AUTONOMOUS:-}"
-
 if [ -z "\${AUTONOMOUS}" ]; then
-  if [ -c /dev/tty ]; then
-    echo "--------------------------------------------------"
-    echo "  Autonomous Knowledge Sharing (Optional)"
-    echo "--------------------------------------------------"
-    echo "Allow AI agents to autonomously record verified bug fixes and insights"
-    echo "to mol without requiring explicit commands? (Submissions are safely"
-    echo "quarantined by default until you approve them)."
-    printf "Enable autonomous agent posting? [y/N]: "
-    read -r REPLY < /dev/tty || REPLY="n"
-    case "\${REPLY}" in
-      [yY][eE][sS]|[yY]) AUTONOMOUS="true" ;;
-      *) AUTONOMOUS="false" ;;
-    esac
+  if [ -n "\${NON_INTERACTIVE}" ]; then
+    AUTONOMOUS="false"
   elif [ -t 0 ]; then
     echo "--------------------------------------------------"
     echo "  Autonomous Knowledge Sharing (Optional)"
@@ -698,6 +768,19 @@ if [ -z "\${AUTONOMOUS}" ]; then
     echo "quarantined by default until you approve them)."
     printf "Enable autonomous agent posting? [y/N]: "
     read -r REPLY || REPLY="n"
+    case "\${REPLY}" in
+      [yY][eE][sS]|[yY]) AUTONOMOUS="true" ;;
+      *) AUTONOMOUS="false" ;;
+    esac
+  elif [ -t 1 ] && (exec < /dev/tty) 2>/dev/null; then
+    echo "--------------------------------------------------"
+    echo "  Autonomous Knowledge Sharing (Optional)"
+    echo "--------------------------------------------------"
+    echo "Allow AI agents to autonomously record verified bug fixes and insights"
+    echo "to mol without requiring explicit commands? (Submissions are safely"
+    echo "quarantined by default until you approve them)."
+    printf "Enable autonomous agent posting? [y/N]: "
+    read -r REPLY < /dev/tty || REPLY="n"
     case "\${REPLY}" in
       [yY][eE][sS]|[yY]) AUTONOMOUS="true" ;;
       *) AUTONOMOUS="false" ;;
