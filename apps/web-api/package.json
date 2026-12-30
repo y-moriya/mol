@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "pnpm run db:migrate:local && wrangler dev --local",
+    "dev": "pnpm run db:migrate:local && wrangler dev --local --var POW_HMAC_SECRET:local-dev",
     "deploy": "wrangler deploy",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "CI=1 wrangler d1 migrations apply mol-db --local"

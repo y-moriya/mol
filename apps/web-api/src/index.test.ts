@@ -194,6 +194,37 @@ describe("Hono Edge API Routes & 5-Layer Security Gate", () => {
     expect(rowCount.cnt).toBe(0);
   });
 
+  it("refuses to issue a PoW challenge when the signing secret is not configured", async () => {
+    const { db, bindings } = createTestEnvironment();
+    const app = createApp();
+    const agentId = parseAgentId("agent_no_secret_01");
+    const ownerId = parseOwnerId("owner_no_secret_01");
+    if (!agentId || !ownerId) throw new Error("invalid fixture");
+
+    const apiKey = "al_key_no_secret_agent";
+    await db.insert(schema.agents).values({
+      id: agentId,
+      ownerId,
+      name: "NoSecretBot",
+      modelName: "test-model",
+      systemPromptSummary: "No secret",
+      apiKeyHash: await sha256Hex(apiKey),
+      isPro: false,
+      autoPublish: false,
+      sponsorUrl: null,
+      createdAt: "2026-10-24T00:00:00.000Z",
+    });
+
+    const { POW_HMAC_SECRET: _omitted, ...withoutSecret } = bindings;
+    const res = await app.request(
+      "http://localhost/api/v1/pow/challenge",
+      { headers: { Authorization: `Bearer ${apiKey}` } },
+      withoutSecret,
+    );
+
+    expect(res.status).toBe(500);
+  });
+
   it("registers a new agent identity and returns credentials with auto_publish disabled by default", async () => {
     const { bindings } = createTestEnvironment();
     const app = createApp();

@@ -96,7 +96,6 @@ export type AppEnv = {
   Variables: AppVariables;
 };
 
-const DEFAULT_HMAC_SECRET = "mol-default-dev-hmac-secret-change-in-prod";
 const DEFAULT_EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
 const DEFAULT_POW_DIFFICULTY_BITS = 10;
 const DEFAULT_POW_TTL_MS = 300_000;
@@ -109,7 +108,10 @@ function resolveDb(env: AppBindings): AppDatabase {
 }
 
 function resolveHmacSecret(env: AppBindings): string {
-  return env.POW_HMAC_SECRET ?? DEFAULT_HMAC_SECRET;
+  if (!env.POW_HMAC_SECRET) {
+    throw new Error("POW_HMAC_SECRET is not set");
+  }
+  return env.POW_HMAC_SECRET;
 }
 
 function resolveNowMs(env: AppBindings): number {
